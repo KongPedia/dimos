@@ -519,15 +519,23 @@ def _mqtt_listener(
     navigator: ReplanningAStarPlanner,
     explorer: WavefrontFrontierExplorer,
     connection: GO2Connection,
+    costmapper: CostMapper | None,
+    localization: LocalizationModule | None,
+    dead_latched: list[bool],
+    zero_blocked_until_positive: list[bool],
+    latest_hp: list[float | None],
+    hp_monitor: tuple[threading.Event, threading.Thread, list[float | None]] | None,
 ) -> None:
     """Background thread to listen for MQTT commands"""
     def on_connect(client: Any, userdata: Any, flags: Any, reason_code: Any, properties: Any) -> None:
         if reason_code == 0:
             topic_move = f"bb/v1/robot/{robot_id}/cmd/move"
             topic_stop = f"bb/v1/robot/{robot_id}/cmd/stop"
+            topic_console = f"bb/v1/robot/{robot_id}/cmd/console"
             client.subscribe(topic_move)
             client.subscribe(topic_stop)
-            print(f"[MQTT] Connected and subscribed to {topic_move}, {topic_stop}")
+            client.subscribe(topic_console)
+            print(f"[MQTT] Connected and subscribed to {topic_move}, {topic_stop}, {topic_console}")
         else:
             print(f"[MQTT] Connection failed: {reason_code}")
 
@@ -549,6 +557,31 @@ def _mqtt_listener(
             elif "cmd/stop" in msg.topic:
                 cancelled = navigator.cancel_goal()
                 print(f"[MQTT] Goal cancelled: {cancelled}")
+
+            elif "cmd/console" in msg.topic:
+                raw_command = str(payload.get("command", "")).strip()
+                if not raw_command:
+                    print("[MQTT] Ignoring empty console command")
+                    return
+
+                parts = raw_command.split()
+                if parts[0].lower() in {"quit", "exit"}:
+                    print(f"[MQTT] Ignoring unsupported remote console command: {raw_command}")
+                    return
+
+                keep_running = _dispatch_command(
+                    parts,
+                    navigator,
+                    explorer,
+                    connection,
+                    costmapper,
+                    localization,
+                    dead_latched,
+                    zero_blocked_until_positive,
+                    latest_hp,
+                    hp_monitor,
+                )
+                print(f"[MQTT] Console command executed: {raw_command} keep_running={keep_running}")
 
         except Exception as e:
             print(f"[MQTT] Error processing message: {e}")
@@ -761,7 +794,20 @@ def main() -> None:
         print(f"[MQTT] Starting MQTT listener for robot_id={args.robot_id}")
         mqtt_thread = threading.Thread(
             target=_mqtt_listener,
-            args=(args.mqtt_broker, args.mqtt_port, args.robot_id, navigator, explorer, connection),
+            args=(
+                args.mqtt_broker,
+                args.mqtt_port,
+                args.robot_id,
+                navigator,
+                explorer,
+                connection,
+                costmapper,
+                localization,
+                dead_latched,
+                zero_blocked_until_positive,
+                latest_hp,
+                hp_monitor,
+            ),
             daemon=True,
             name="MQTTListener"
         )
